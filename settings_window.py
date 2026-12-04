@@ -645,9 +645,9 @@ class LogsTab(QWidget):
         layout.setContentsMargins(0, 12, 0, 0)
         layout.setSpacing(8)
 
-        self._table = QTableWidget(0, 3, self)
+        self._table = QTableWidget(0, 4, self)
         self._table.setHorizontalHeaderLabels(
-            ["Transcription", "AI processed", "Selected text"]
+            ["Transcription", "AI processed", "Selected text", "Models & latency"]
         )
         self._table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
@@ -690,7 +690,7 @@ class LogsTab(QWidget):
         layout.addLayout(footer)
 
     def reload(self):
-        entries = transcript_log.load_entries()
+        entries = transcript_log.load_entries(limit=10)
         self._table.setRowCount(len(entries))
         top_left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         for row, entry in enumerate(entries):
@@ -706,15 +706,31 @@ class LogsTab(QWidget):
                 entry.ai_processed if entry.ai_processed is not None else "—"
             )
             selected = QTableWidgetItem(entry.selected_text or "—")
-            for col, item in enumerate((raw, processed, selected)):
+            details = QTableWidgetItem(_describe_metrics(entry))
+            for col, item in enumerate((raw, processed, selected, details)):
                 item.setTextAlignment(top_left)
                 self._table.setItem(row, col, item)
 
         count = f"{len(entries)} transcription{'s' if len(entries) != 1 else ''}"
         self._status.setText(
-            f"{count} · stored in {transcript_log.LOG_DIR}\n"
+            f"Showing {count} · history stored in {transcript_log.LOG_DIR}\n"
             "Double-click a cell to select text; Ctrl+C copies the selected cell."
         )
+
+
+def _describe_metrics(entry: transcript_log.Entry) -> str:
+    lines = []
+    for label, model, ms in (
+        ("Transcription", entry.transcription_model, entry.transcription_ms),
+        ("AI", entry.ai_model, entry.ai_ms),
+    ):
+        if model is None and ms is None:
+            continue
+        if label == "Transcription" and model and model.startswith("Local WhisperStream:"):
+            label = "Transcription (finalize)"
+        latency = f"{ms / 1000:.2f} s" if ms is not None else "—"
+        lines.append(f"{label}: {latency}\n{model or '—'}")
+    return "\n".join(lines) or "—"
 
 
 def _describe_whisper_model(name: str) -> list[str]:
@@ -766,14 +782,18 @@ class SettingsDialog(QDialog):
         divider.setObjectName("divider")
         page.addWidget(divider)
 
-        form = QFormLayout()
-        form.setLabelAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
-        form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
-        form.setContentsMargins(0, 6, 0, 6)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(12)
+        def make_form() -> QFormLayout:
+            layout = QFormLayout()
+            layout.setLabelAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+            layout.setFormAlignment(Qt.AlignmentFlag.AlignTop)
+            layout.setContentsMargins(0, 6, 0, 6)
+            layout.setHorizontalSpacing(18)
+            layout.setVerticalSpacing(12)
+            return layout
+
+        form = make_form()
 
         def add_section(title: str, divider: bool = True) -> list[QWidget]:
             """Add a section heading (preceded by a divider) to the form."""
@@ -915,17 +935,22 @@ class SettingsDialog(QDialog):
         form.addRow("Microphone", self._mic)
 
         # --- Inputs ---
-        add_section("Inputs")
+        inputs_page = QWidget(self._tabs)
+        inputs_layout = QVBoxLayout(inputs_page)
+        inputs_layout.setContentsMargins(0, 12, 0, 0)
+        inputs_layout.setSpacing(16)
+        inputs_form = make_form()
+        inputs_layout.addLayout(inputs_form)
 
         self._ptt = HotkeyCapture(config.get("push_to_talk_hotkey", "right alt"))
         self._ptt.captured.connect(self._ptt.set_value)
         self._ptt.captured.connect(lambda _: self._ptt._btn.setEnabled(True))
-        form.addRow("Push-to-talk hotkey", self._ptt)
+        inputs_form.addRow("Push-to-talk hotkey", self._ptt)
 
         self._cmd = HotkeyCapture(config.get("command_mode_hotkey", "ctrl+shift+space"))
         self._cmd.captured.connect(self._cmd.set_value)
         self._cmd.captured.connect(lambda _: self._cmd._btn.setEnabled(True))
-        form.addRow("Command Mode hotkey", self._cmd)
+        inputs_form.addRow("Command Mode hotkey", self._cmd)
 
         self._transform_hk = HotkeyCapture(
             config.get("selection_transform_hotkey", "ctrl+shift+y")
@@ -938,14 +963,14 @@ class SettingsDialog(QDialog):
             "Select text, then hold this hotkey while speaking an instruction. "
             "The transformed text is copied to the clipboard."
         )
-        form.addRow("Selection Transform hotkey", self._transform_hk)
+        inputs_form.addRow("Selection Transform hotkey", self._transform_hk)
 
         self._settings_hk = HotkeyCapture(config.get("settings_hotkey", "ctrl+shift+f"))
         self._settings_hk.captured.connect(self._settings_hk.set_value)
         self._settings_hk.captured.connect(
             lambda _: self._settings_hk._btn.setEnabled(True)
         )
-        form.addRow("Settings hotkey", self._settings_hk)
+        inputs_form.addRow("Settings hotkey", self._settings_hk)
 
         # --- General ---
         add_section("General")
@@ -1008,13 +1033,15 @@ class SettingsDialog(QDialog):
                 "Global hotkeys and typing need access to /dev/input and "
                 "/dev/uinput (e.g. add your user to the 'input' group)."
             )
-        info = QLabel(info_text, self)
+        info = QLabel(info_text, inputs_page)
         info.setObjectName("footnote")
         info.setWordWrap(True)
-        page.addWidget(info)
+        inputs_layout.addWidget(info)
+        inputs_layout.addStretch()
 
         self._logs = LogsTab(self._tabs)
         self._tabs.addTab(settings_page, "Settings")
+        self._tabs.addTab(inputs_page, "Inputs")
         self._tabs.addTab(self._logs, "Logs")
         self._tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self._tabs, stretch=1)

@@ -12,8 +12,10 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 
 from config import APP_DIR
@@ -39,6 +41,21 @@ def _log_dir() -> Path:
 LOG_DIR = _log_dir()
 
 
+@dataclass
+class Metrics:
+    """Models used and their latency; None when that step didn't run."""
+
+    transcription_model: str | None = None
+    transcription_ms: int | None = None
+    ai_model: str | None = None
+    ai_ms: int | None = None
+
+
+def elapsed_ms(start: float) -> int:
+    """Milliseconds since `start`, a time.perf_counter() value."""
+    return round((time.perf_counter() - start) * 1000)
+
+
 @dataclass(frozen=True)
 class Entry:
     timestamp: datetime  # timezone-aware
@@ -46,6 +63,10 @@ class Entry:
     transcription: str
     ai_processed: str | None  # None when no AI processing happened
     selected_text: str | None = None  # Selection Transform input
+    transcription_model: str | None = None
+    transcription_ms: int | None = None
+    ai_model: str | None = None
+    ai_ms: int | None = None
 
 
 def record(
@@ -53,8 +74,10 @@ def record(
     ai_processed: str | None,
     mode: str = MODE_DICTATION,
     selected_text: str | None = None,
+    metrics: Metrics | None = None,
 ) -> Path | None:
     """Write one transcription to its own JSON file. Never raises."""
+    metrics = metrics or Metrics()
     now = datetime.now().astimezone()
     data = {
         "version": _FORMAT_VERSION,
@@ -63,6 +86,10 @@ def record(
         "transcription": transcription,
         "ai_processed": ai_processed,
         "selected_text": selected_text,
+        "transcription_model": metrics.transcription_model,
+        "transcription_latency_ms": metrics.transcription_ms,
+        "ai_model": metrics.ai_model,
+        "ai_latency_ms": metrics.ai_ms,
     }
     try:
         # Dictations are private: keep the folder and files user-only.
@@ -91,23 +118,36 @@ def _read(path: Path) -> Entry | None:
             timestamp = timestamp.astimezone()
         processed = data.get("ai_processed")
         selected = data.get("selected_text")
+        stt_model = data.get("transcription_model")
+        stt_ms = data.get("transcription_latency_ms")
+        ai_model = data.get("ai_model")
+        ai_ms = data.get("ai_latency_ms")
         return Entry(
             timestamp=timestamp,
             mode=str(data.get("mode", MODE_DICTATION)),
             transcription=str(data.get("transcription", "")),
             ai_processed=None if processed is None else str(processed),
             selected_text=None if selected is None else str(selected),
+            transcription_model=None if stt_model is None else str(stt_model),
+            transcription_ms=None if stt_ms is None else int(stt_ms),
+            ai_model=None if ai_model is None else str(ai_model),
+            ai_ms=None if ai_ms is None else int(ai_ms),
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
-def load_entries() -> list[Entry]:
-    """All readable log entries, newest first."""
+def load_entries(*, limit: int | None = None) -> list[Entry]:
+    """Read log entries newest first, optionally limiting reads by filename date."""
     try:
         paths = list(LOG_DIR.glob("*.json"))
     except OSError:
         return []
-    entries = [e for e in map(_read, paths) if e is not None]
+    if limit is not None:
+        # record() names files with a sortable timestamp. Visit the newest files
+        # first and skip unreadable entries without counting them toward the cap.
+        paths.sort(key=lambda path: path.name, reverse=True)
+    readable = (entry for entry in map(_read, paths) if entry is not None)
+    entries = list(islice(readable, limit)) if limit is not None else list(readable)
     entries.sort(key=lambda e: e.timestamp, reverse=True)
     return entries

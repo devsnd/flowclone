@@ -94,6 +94,11 @@ def cleanup_active() -> bool:
     return bool(config.get("ai_cleanup_enabled", True)) and not cleanup_unavailable
 
 
+def model_name() -> str:
+    """Provider and model used for AI processing, e.g. for the transcription log."""
+    return f"{config.ai_display_name}: {config.chat_model}"
+
+
 def _llama_server_url() -> str:
     """Base URL of the bundled llama-server, starting it if needed."""
     try:
@@ -177,13 +182,22 @@ def ping(
         raise AIError(scrub_secrets(e)) from e
 
 
-def cleanup(transcript: str) -> str:
+_STREAM_OVERLAP_PROMPT = (
+    "The spoken transcript came from overlapping audio windows. Remove accidental "
+    "repeated words or phrases at window joins, including partially repeated phrases. "
+    "Preserve intentional repetition, the original language, and the intended meaning."
+)
+
+
+def cleanup(transcript: str, *, streaming: bool = False) -> str:
     if not transcript.strip():
         return ""
     if not cleanup_active():
         return transcript.strip()
 
     system_prompt = CLEANUP_SYSTEM_PROMPT
+    if streaming:
+        system_prompt += "\n\n" + _STREAM_OVERLAP_PROMPT
     words = config.dictionary_words() if config.is_local else []
     if words:
         system_prompt += (
@@ -201,25 +215,31 @@ def cleanup(transcript: str) -> str:
     return _chat(messages)
 
 
-def apply_command(selected_text: str, voice_command: str) -> str:
+def apply_command(selected_text: str, voice_command: str, *, streaming: bool = False) -> str:
     if not voice_command.strip():
         return selected_text
     user_content = f"TEXT:\n{selected_text}\n\nCOMMAND:\n{voice_command}"
+    system_prompt = COMMAND_SYSTEM_PROMPT
+    if streaming:
+        system_prompt += "\n\n" + _STREAM_OVERLAP_PROMPT + " This applies only to COMMAND, not TEXT."
     return _chat(
         [
-            {"role": "system", "content": COMMAND_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
         max_tokens=2000,
     )
 
 
-def transform_selection(selected_text: str, instruction: str) -> str:
+def transform_selection(selected_text: str, instruction: str, *, streaming: bool = False) -> str:
     """Selection Transform: the spoken (cleaned-up) instruction is the prompt."""
     user_content = f"TEXT:\n{selected_text}\n\nINSTRUCTION:\n{instruction}"
+    system_prompt = TRANSFORM_SYSTEM_PROMPT
+    if streaming:
+        system_prompt += "\n\n" + _STREAM_OVERLAP_PROMPT + " This applies only to INSTRUCTION, not TEXT."
     return _chat(
         [
-            {"role": "system", "content": TRANSFORM_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
         max_tokens=4000,

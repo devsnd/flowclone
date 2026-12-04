@@ -6,7 +6,6 @@ that receives a float 0..1 (RMS) roughly 20x/sec. The UI visualiser uses this.
 
 import io
 import threading
-import time
 import wave
 from typing import Callable, Optional
 
@@ -19,6 +18,7 @@ LEVEL_HZ = 20  # visualiser tick rate
 LEVEL_BLOCK = SAMPLE_RATE // LEVEL_HZ  # ~800 samples → 50ms windows
 
 LevelCallback = Callable[[float], None]
+ChunkCallback = Callable[[np.ndarray], None]
 
 
 class MicNotFoundError(RuntimeError):
@@ -105,6 +105,7 @@ class Recorder:
         self._lock = threading.Lock()
         self._recording = False
         self._on_level = on_level
+        self._on_chunk: ChunkCallback | None = None
         self._level_buf = np.empty(0, dtype=np.float32)
 
     def set_level_callback(self, cb: Optional[LevelCallback]):
@@ -131,10 +132,13 @@ class Recorder:
             pass
         with self._lock:
             if self._recording:
-                self._chunks.append(indata.copy())
+                chunk = indata.copy()
+                self._chunks.append(chunk)
+                if self._on_chunk is not None:
+                    self._on_chunk(chunk)
                 self._emit_levels(indata)
 
-    def start(self):
+    def start(self, on_chunk: ChunkCallback | None = None):
         if self._recording:
             return
         device = resolve_input_device(self._device)
@@ -148,20 +152,26 @@ class Recorder:
         with self._lock:
             self._chunks = []
             self._recording = True
+            self._on_chunk = on_chunk
             self._level_buf = np.empty(0, dtype=np.float32)
-        self._stream = sd.InputStream(
-            device=device,
-            samplerate=self.sample_rate,
-            channels=CHANNELS,
-            dtype="float32",
-            callback=self._callback,
-        )
-        self._stream.start()
+        try:
+            self._stream = sd.InputStream(
+                device=device,
+                samplerate=self.sample_rate,
+                channels=CHANNELS,
+                dtype="float32",
+                callback=self._callback,
+            )
+            self._stream.start()
+        except Exception:
+            self.stop()
+            raise
 
     def stop(self) -> tuple[bytes, float]:
         """Stop recording. Returns (wav_bytes, duration_seconds). wav_bytes is empty if nothing recorded."""
         with self._lock:
             self._recording = False
+            self._on_chunk = None
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -205,6 +215,7 @@ def record_until_silence(
     stop_event: threading.Event | None = None,
     on_level: Optional[LevelCallback] = None,
     device: Optional[str] = None,
+    on_chunk: ChunkCallback | None = None,
 ) -> tuple[bytes, float]:
     """Record until <silence_seconds> of audio below RMS threshold, or stop_event set, or max_seconds reached."""
     device_idx = resolve_input_device(device)
@@ -233,7 +244,10 @@ def record_until_silence(
             if stop_event is not None and stop_event.is_set():
                 break
             data, _ = stream.read(block_size)
-            chunks.append(data.copy())
+            chunk = data.copy()
+            chunks.append(chunk)
+            if on_chunk is not None:
+                on_chunk(chunk)
             rms = _rms(data)
             if on_level is not None:
                 try:

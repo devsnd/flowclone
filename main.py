@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import traceback
 
 import pyperclip
@@ -21,6 +22,7 @@ from tray import Tray
 from hotkeys import HotkeyManager
 from audio import Recorder, MicNotFoundError
 from transcription import transcribe, TranscriptionError
+import transcription
 from ai_processor import cleanup, AIError
 import ai_processor
 from command_mode import CommandModeController
@@ -29,6 +31,7 @@ import llamacpp
 import selection_transform
 import transcript_log
 import whispercpp
+import whisper_stream
 
 if sys.platform == "win32":
     from injector import inject_text, ElevationRequired
@@ -63,6 +66,7 @@ class App(QObject):
         # Which hold-to-record hotkey owns the recorder: "dictation" or
         # "transform" (Selection Transform).
         self._ptt_mode: str | None = None
+        self._ptt_stream: transcription.Session | None = None
         self._ptt_lock = threading.Lock()
 
         self.command = CommandModeController(
@@ -164,15 +168,22 @@ class App(QObject):
         )
 
     def _apply_whisper_server(self):
-        """Run whisper-server with the selected model iff the local provider is active."""
+        """Keep the selected local model resident without opening the microphone."""
         if not config.is_local:
             whispercpp.server.stop()
+            whisper_stream.worker.stop()
             return
         model = config.get("whisper_model", "base")
-        if not whispercpp.is_downloaded(model):
+        if model not in whispercpp.MODELS or not whispercpp.is_downloaded(model):
             whispercpp.server.stop()
+            whisper_stream.worker.stop()
             self.overlay.show_error_signal.emit(f"Model {model} not downloaded")
             return
+        if config.is_whisper_stream:
+            whispercpp.server.stop()
+            whisper_stream.worker.prepare(model, config.get("language", "en"))
+            return
+        whisper_stream.worker.stop()
         try:
             whispercpp.server.start(model)  # restarts if the model changed
         except whispercpp.WhisperServerError as e:
@@ -210,7 +221,11 @@ class App(QObject):
             self.tray.stop()
         except Exception:
             pass
+        with self._ptt_lock:
+            if self._ptt_stream is not None:
+                self._ptt_stream.cancel()
         whispercpp.server.stop()
+        whisper_stream.worker.stop()
         llamacpp.server.stop()
         self._qt_app.quit()
 
@@ -244,38 +259,54 @@ class App(QObject):
         with self._ptt_lock:
             if self._ptt_active:
                 return False
+            stream = None
             try:
-                self.recorder.start()
+                stream = transcription.start_stream()
+                self.recorder.start(
+                    on_chunk=stream.feed if stream is not None else None
+                )
             except MicNotFoundError:
+                if stream is not None:
+                    stream.cancel()
                 self.overlay.show_error_signal.emit("No microphone detected")
                 return False
             except Exception as e:
+                if stream is not None:
+                    stream.cancel()
                 self.overlay.show_error_signal.emit(str(e))
                 return False
+            self._ptt_stream = stream
             self._ptt_active = True
             self._ptt_mode = mode
         return True
 
-    def _stop_recording(self, mode: str) -> bytes | None:
-        """Keyboard thread. Stop a recording started for `mode`; returns the
-        WAV, or None if there's nothing (long enough) to process."""
+    def _stop_recording(
+        self, mode: str
+    ) -> tuple[bytes, transcription.Session | None] | None:
+        """Return the WAV and stream for `mode`, unless the recording was too short."""
         with self._ptt_lock:
             if not self._ptt_active or self._ptt_mode != mode:
                 return None
             self._ptt_active = False
             self._ptt_mode = None
-
-        try:
-            wav_bytes, duration = self.recorder.stop()
-        except Exception as e:
-            self.overlay.show_error_signal.emit(str(e))
-            return None
+            stream, self._ptt_stream = self._ptt_stream, None
+            try:
+                wav_bytes, duration = self.recorder.stop()
+            except Exception as e:
+                if stream is not None:
+                    stream.cancel()
+                self.overlay.show_error_signal.emit(str(e))
+                return None
 
         min_dur = float(config.get("min_recording_seconds", 0.5))
         if duration < min_dur or not wav_bytes:
+            if stream is not None:
+                stream.cancel()
             self.overlay.hide_signal.emit()
             return None
-        return wav_bytes
+        if stream is not None:
+            stream.close()
+        return wav_bytes, stream
 
     def _on_ptt_press(self):
         """Keyboard thread. Start recording, flash overlay."""
@@ -287,13 +318,13 @@ class App(QObject):
 
     def _on_ptt_release(self):
         """Keyboard thread. Stop recording, spawn worker to transcribe/process/inject."""
-        wav_bytes = self._stop_recording("dictation")
-        if wav_bytes is None:
+        recording = self._stop_recording("dictation")
+        if recording is None:
             return
 
         self.overlay.show_processing_signal.emit("Transcribing")
         worker = threading.Thread(
-            target=self._process_recording, args=(wav_bytes,), daemon=True
+            target=self._process_recording, args=recording, daemon=True
         )
         worker.start()
 
@@ -306,27 +337,35 @@ class App(QObject):
             self.overlay.show_transform_signal.emit()
 
     def _on_transform_release(self):
-        wav_bytes = self._stop_recording("transform")
-        if wav_bytes is None:
+        recording = self._stop_recording("transform")
+        if recording is None:
             return
+        wav_bytes, stream = recording
 
         self.overlay.show_processing_signal.emit("Transcribing")
         worker = threading.Thread(
             target=selection_transform.run,
-            args=(wav_bytes, self.overlay),
+            args=(wav_bytes, self.overlay, stream),
             daemon=True,
         )
         worker.start()
 
-    def _process_recording(self, wav_bytes: bytes):
+    def _process_recording(
+        self, wav_bytes: bytes, stream: transcription.Session | None = None
+    ):
+        start = time.perf_counter()
         try:
-            raw = transcribe(wav_bytes)
+            raw = transcribe(wav_bytes, stream)
         except TranscriptionError as e:
             self.overlay.show_error_signal.emit(f"Transcription failed: {e}")
             return
         except Exception as e:
             self.overlay.show_error_signal.emit(str(e))
             return
+        metrics = transcript_log.Metrics(
+            transcription_ms=transcription.latency_ms(start, stream),
+            transcription_model=transcription.model_name(stream),
+        )
 
         if not raw.strip():
             self.overlay.hide_signal.emit()
@@ -335,14 +374,22 @@ class App(QObject):
         ai_enabled = ai_processor.cleanup_active()
         if ai_enabled:
             self.overlay.show_processing_signal.emit("AI processing")
+            metrics.ai_model = ai_processor.model_name()
+        start = time.perf_counter()
+        ai_error: AIError | None = None
         try:
-            cleaned = cleanup(raw)
+            cleaned = cleanup(raw, streaming=stream is not None and stream.used)
         except AIError as e:
-            transcript_log.record(raw, None)
-            self.overlay.show_error_signal.emit(f"AI failed: {e}")
-            return
+            cleaned, ai_error = "", e
+        if ai_enabled:
+            metrics.ai_ms = transcript_log.elapsed_ms(start)
 
-        transcript_log.record(raw, cleaned if ai_enabled else None)
+        transcript_log.record(
+            raw, cleaned if ai_enabled and ai_error is None else None, metrics=metrics
+        )
+        if ai_error is not None:
+            self.overlay.show_error_signal.emit(f"AI failed: {ai_error}")
+            return
 
         if not cleaned.strip():
             self.overlay.hide_signal.emit()

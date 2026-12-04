@@ -2,11 +2,12 @@
 then copy the resulting binaries into <project>/bin.
 
 Usage:
-    python scripts/build_whisper_cpp.py [--version vX.Y.Z] [--vulkan] [extra cmake args...]
+    python scripts/build_whisper_cpp.py [--version vX.Y.Z] [--vulkan] [--stream] [extra cmake args...]
 
 Examples:
     python scripts/build_whisper_cpp.py                     # CPU build
     python scripts/build_whisper_cpp.py --vulkan            # Vulkan GPU build
+    python scripts/build_whisper_cpp.py --stream --vulkan   # SDL2 demo + app worker, on Vulkan
     python scripts/build_whisper_cpp.py -DGGML_CUDA=ON      # CUDA GPU build
     python scripts/build_whisper_cpp.py --version v1.9.5
 
@@ -15,6 +16,7 @@ Requires: git, cmake, a C/C++ compiler (gcc/clang, or MSVC on Windows).
 compiler and SPIRV-Headers. On apt-based Linux the script checks for
 libvulkan-dev, glslc and spirv-headers and offers to install missing ones;
 elsewhere install them yourself (Windows: the Vulkan SDK).
+--stream requires SDL2 development files (libsdl2-dev on Debian/Ubuntu).
 """
 
 from __future__ import annotations
@@ -31,6 +33,9 @@ REPO_URL = "https://github.com/ggml-org/whisper.cpp"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 SRC_DIR = PROJECT_DIR / "build" / "whisper.cpp"
 BUILD_DIR = SRC_DIR / "build"
+STREAM_SRC_DIR = PROJECT_DIR / "native" / "whisper_stream"
+STREAM_BUILD_DIR = SRC_DIR / "build-flowclone-stream"
+STREAM_TARGETS = ("flowclone-whisper-stream", "whisper-stream", "whisper-server")
 BIN_DIR = PROJECT_DIR / "bin"
 
 # Debian/Ubuntu packages needed by ggml's Vulkan backend: Vulkan headers and
@@ -106,28 +111,33 @@ def checkout(version: str) -> None:
         run("git", "clone", "--depth", "1", "--branch", version, REPO_URL, SRC_DIR)
 
 
-def build(cmake_args: list[str]) -> None:
+def build(cmake_args: list[str], stream: bool = False) -> Path:
+    source, output = (STREAM_SRC_DIR, STREAM_BUILD_DIR) if stream else (SRC_DIR, BUILD_DIR)
     # Static libraries so the copied binaries don't depend on the build tree.
     run(
         "cmake",
         "-S",
-        SRC_DIR,
+        source,
         "-B",
-        BUILD_DIR,
+        output,
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_SHARED_LIBS=OFF",
         "-DWHISPER_BUILD_TESTS=OFF",
+        "-DWHISPER_BUILD_EXAMPLES=ON",
+        "-DWHISPER_BUILD_SERVER=ON",
         *cmake_args,
     )
     run(
         "cmake",
         "--build",
-        BUILD_DIR,
+        output,
         "--config",
         "Release",
+        *(("--target", *STREAM_TARGETS) if stream else ()),
         "-j",
-        str(os.cpu_count() or 4),
+        os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or str(os.cpu_count() or 4),
     )
+    return output
 
 
 def is_binary(path: Path) -> bool:
@@ -138,16 +148,19 @@ def is_binary(path: Path) -> bool:
     return os.access(path, os.X_OK)
 
 
-def copy_binaries() -> list[str]:
+def copy_binaries(build_dir: Path, stream: bool = False) -> list[str]:
     # Single-config generators (Make/Ninja) put binaries in build/bin;
     # multi-config generators (Visual Studio) in build/bin/Release.
-    out_dir = BUILD_DIR / "bin"
+    out_dir = build_dir / "bin"
     if (out_dir / "Release").is_dir():
         out_dir = out_dir / "Release"
 
     BIN_DIR.mkdir(exist_ok=True)
     copied = []
     for path in sorted(out_dir.iterdir()):
+        name = path.stem if path.suffix == ".exe" else path.name
+        if stream and name not in STREAM_TARGETS:
+            continue
         if is_binary(path):
             # Copy then rename: overwriting a running binary in place fails
             # ("Text file busy"); a rename leaves running processes untouched.
@@ -173,6 +186,11 @@ def main() -> None:
         action="store_true",
         help="build with Vulkan GPU acceleration",
     )
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="build the SDL2 whisper-stream demo and the FlowClone streaming worker",
+    )
     args, cmake_args = parser.parse_known_args()
 
     for tool in ("git", "cmake"):
@@ -184,13 +202,15 @@ def main() -> None:
     # Always set GGML_VULKAN explicitly: the build dir's CMake cache would
     # otherwise keep the previous build's choice. Extra args come later and win.
     cmake_args = [f"-DGGML_VULKAN={'ON' if args.vulkan else 'OFF'}", *cmake_args]
+    if args.stream:
+        cmake_args.insert(0, "-DWHISPER_SDL2=ON")
 
     version = args.version or latest_version()
     print(f"==> whisper.cpp {version}{' (Vulkan)' if args.vulkan else ''}", flush=True)
 
     checkout(version)
-    build(cmake_args)
-    copied = copy_binaries()
+    output = build(cmake_args, args.stream)
+    copied = copy_binaries(output, args.stream)
 
     print(f"==> Binaries copied to {BIN_DIR}:")
     for name in copied:

@@ -1,5 +1,5 @@
 {
-    "provider": "local",
+    "provider": "whisper_stream",
     "language": "auto",
     "push_to_talk_hotkey": "scrolllock",
     "command_mode_hotkey": "ctrl+shift+space",
@@ -15,7 +15,7 @@
     "local_llm_url": "http://192.168.1.208:8080/v1",
     "local_llm_model": "llama3.2",
     "llama_model": "smollm2-1.7b-instruct-q4_k_m",
-    "openrouter_model": "openai/gpt-4o-mini",
+    "openrouter_model": "z-ai/glm-5.3-flash",
     "color_scheme": "system",
     "developer_mode": true
 }

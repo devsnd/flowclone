@@ -77,11 +77,17 @@ DICTIONARY_PATH = _user_file("dictionary.txt")
 PROVIDER_OPENAI = "openai"
 PROVIDER_GROQ = "groq"
 PROVIDER_LOCAL = "local"
+PROVIDER_WHISPER_STREAM = "whisper_stream"
 PROVIDER_LOCAL_LLM = "local_llm"
 PROVIDER_LOCAL_LLAMA = "local_llama"
 PROVIDER_OPENROUTER = "openrouter"
 
-TRANSCRIPTION_PROVIDERS = (PROVIDER_OPENAI, PROVIDER_GROQ, PROVIDER_LOCAL)
+TRANSCRIPTION_PROVIDERS = (
+    PROVIDER_OPENAI,
+    PROVIDER_GROQ,
+    PROVIDER_LOCAL,
+    PROVIDER_WHISPER_STREAM,
+)
 AI_PROVIDERS = (
     PROVIDER_OPENAI,
     PROVIDER_GROQ,
@@ -145,6 +151,13 @@ PROVIDER_SPEC = {
         "whisper_model": None,
         "chat_model": None,
         "display": "Local whisper.cpp",
+    },
+    PROVIDER_WHISPER_STREAM: {
+        "env_key": None,
+        "base_url": None,
+        "whisper_model": None,
+        "chat_model": None,
+        "display": "Local WhisperStream",
     },
     # AI processing only; endpoint and model come from "local_llm_url" and
     # "local_llm_model".
@@ -227,7 +240,11 @@ class Config:
 
     @property
     def is_local(self) -> bool:
-        return self.provider == PROVIDER_LOCAL
+        return self.provider in (PROVIDER_LOCAL, PROVIDER_WHISPER_STREAM)
+
+    @property
+    def is_whisper_stream(self) -> bool:
+        return self.provider == PROVIDER_WHISPER_STREAM
 
     @property
     def missing_transcription_key(self) -> bool:
