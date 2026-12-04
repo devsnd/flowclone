@@ -96,6 +96,10 @@ AI_PROVIDERS = (
     PROVIDER_LOCAL_LLM,
 )
 
+OPENAI_DEFAULT_CHAT_MODEL = "gpt-4o-mini"
+DEFAULT_REASONING_EFFORT = "none"
+REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+
 DEFAULTS = {
     "provider": PROVIDER_OPENAI,
     "language": "en",
@@ -110,6 +114,8 @@ DEFAULTS = {
     "input_device": "",  # label from audio.list_input_devices(); "" = system default
     "whisper_model": "base",  # whisper.cpp model name, see whispercpp.MODELS
     "ai_provider": "",  # "" = same as "provider" (older configs) if it has an LLM
+    "openai_model": OPENAI_DEFAULT_CHAT_MODEL,
+    "reasoning_effort": DEFAULT_REASONING_EFFORT,
     # Any OpenAI-compatible chat endpoint (Ollama, llama.cpp server, LM Studio…)
     "local_llm_url": "http://localhost:11434/v1",
     "local_llm_model": "llama3.2",
@@ -125,7 +131,7 @@ PROVIDER_SPEC = {
         "env_key": "OPENAI_API_KEY",
         "base_url": None,  # SDK default
         "whisper_model": "whisper-1",
-        "chat_model": "gpt-4o-mini",
+        "chat_model": OPENAI_DEFAULT_CHAT_MODEL,
         "display": "OpenAI",
     },
     PROVIDER_GROQ: {
@@ -272,7 +278,18 @@ class Config:
         return self._spec()["whisper_model"]
 
     @property
+    def openai_model(self) -> str:
+        return str(self.get("openai_model") or "").strip() or OPENAI_DEFAULT_CHAT_MODEL
+
+    @property
+    def reasoning_effort(self) -> str:
+        value = self.get("reasoning_effort")
+        return value if value in REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
+
+    @property
     def chat_model(self) -> str:
+        if self.ai_provider == PROVIDER_OPENAI:
+            return self.openai_model
         if self.ai_provider == PROVIDER_LOCAL_LLM:
             return str(self.get("local_llm_model", "")).strip()
         if self.ai_provider == PROVIDER_LOCAL_LLAMA:

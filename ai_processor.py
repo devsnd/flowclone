@@ -2,13 +2,16 @@
 
 import time
 
-from openai import OpenAI, APIConnectionError, APITimeoutError, Timeout
+from openai import OpenAI, APIConnectionError, APITimeoutError, BadRequestError, Timeout
 
 from config import (
     config,
     scrub_secrets,
+    DEFAULT_REASONING_EFFORT,
+    OPENAI_DEFAULT_CHAT_MODEL,
     PROVIDER_LOCAL_LLAMA,
     PROVIDER_LOCAL_LLM,
+    PROVIDER_OPENAI,
     PROVIDER_OPENROUTER,
 )
 import llamacpp
@@ -89,6 +92,9 @@ class AIError(RuntimeError):
 # is skipped for this run only, config.json is left untouched.
 cleanup_unavailable = False
 
+# Remember OpenRouter models that rejected reasoning=none for this app run.
+_openrouter_requires_reasoning: set[str] = set()
+
 
 def cleanup_active() -> bool:
     return bool(config.get("ai_cleanup_enabled", True)) and not cleanup_unavailable
@@ -136,17 +142,103 @@ def _client() -> OpenAI:
     return OpenAI(**kwargs)
 
 
+def _completion_options(
+    provider: str | None,
+    model: str,
+    max_tokens: int,
+    reasoning_effort: str,
+    *,
+    probe: bool = False,
+    mandatory_reasoning: bool = False,
+) -> dict:
+    # GPT-4o mini has no reasoning to disable and does not need the effort field.
+    if reasoning_effort == "none" and (
+        (provider == PROVIDER_OPENAI and model == OPENAI_DEFAULT_CHAT_MODEL)
+        or (
+            provider == PROVIDER_OPENROUTER
+            and model == f"openai/{OPENAI_DEFAULT_CHAT_MODEL}"
+        )
+    ):
+        reasoning_effort = ""
+    if provider == PROVIDER_OPENAI:
+        use_reasoning_options = (
+            bool(reasoning_effort) or model != OPENAI_DEFAULT_CHAT_MODEL
+        )
+    else:
+        use_reasoning_options = provider == PROVIDER_OPENROUTER and (
+            bool(reasoning_effort) or mandatory_reasoning
+        )
+    if not use_reasoning_options:
+        return {"temperature": 0, "max_tokens": max_tokens}
+
+    # Reasoning models may reject temperature and the legacy max_tokens field.
+    # The completion cap includes hidden reasoning, so leave room for the answer.
+    if probe:
+        # OpenRouter can map effort to an upstream thinking budget with a 1024-token floor.
+        budget = (
+            2048
+            if provider == PROVIDER_OPENROUTER and reasoning_effort != "none"
+            else 16
+        )
+    else:
+        budget = max_tokens if reasoning_effort == "none" else 25_000
+    body: dict = {"max_completion_tokens": budget}
+    if provider == PROVIDER_OPENROUTER and reasoning_effort:
+        body["reasoning"] = {"effort": reasoning_effort, "exclude": True}
+    elif reasoning_effort:
+        body["reasoning_effort"] = reasoning_effort
+    # Pass through the body to support older SDK versions and newer effort values.
+    return {"extra_body": body}
+
+
+def _create_completion(
+    client: OpenAI,
+    provider: str | None,
+    model: str,
+    messages: list[dict],
+    max_tokens: int,
+    reasoning_effort: str,
+    *,
+    probe: bool = False,
+):
+    can_fallback = provider == PROVIDER_OPENROUTER and reasoning_effort == "none"
+
+    def send(effort: str, *, mandatory_reasoning: bool = False):
+        options = _completion_options(
+            provider,
+            model,
+            max_tokens,
+            effort,
+            probe=probe,
+            mandatory_reasoning=mandatory_reasoning,
+        )
+        request_client = client
+        if not probe and "extra_body" in options and effort != "none":
+            request_client = client.with_options(timeout=120.0)
+        return request_client.chat.completions.create(
+            model=model, messages=messages, **options
+        )
+
+    if can_fallback and model in _openrouter_requires_reasoning:
+        return send("", mandatory_reasoning=True)
+    try:
+        return send(reasoning_effort)
+    except BadRequestError as e:
+        if not can_fallback or "reasoning is mandatory" not in str(e).casefold():
+            raise
+        _openrouter_requires_reasoning.add(model)
+        return send("", mandatory_reasoning=True)
+
+
 def _chat(messages: list[dict], max_tokens: int = 1000) -> str:
     client = _client()
-    model = config.chat_model
+    provider, model = config.ai_provider, config.chat_model
+    reasoning_effort = config.reasoning_effort
     last_err: Exception | None = None
     for attempt in range(2):
         try:
-            resp = client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=0,
-                max_tokens=max_tokens,
+            resp = _create_completion(
+                client, provider, model, messages, max_tokens, reasoning_effort
             )
             return (resp.choices[0].message.content or "").strip()
         except (APIConnectionError, APITimeoutError) as e:
@@ -161,22 +253,31 @@ def _chat(messages: list[dict], max_tokens: int = 1000) -> str:
 
 
 def ping(
-    base_url: str | None = None, api_key: str = "", model: str | None = None
+    base_url: str | None = None,
+    api_key: str = "",
+    model: str | None = None,
+    *,
+    provider: str | None = None,
+    reasoning_effort: str = DEFAULT_REASONING_EFFORT,
 ) -> None:
-    """Health check: one-token completion, no retries. Raises AIError.
+    """Health check: small completion, no network retries. Raises AIError.
 
     Uses the saved config unless `model` is given (unsaved Settings values)."""
     if model is None:
         client, model = _client(), config.chat_model
+        provider, reasoning_effort = config.ai_provider, config.reasoning_effort
     else:
         client = OpenAI(api_key=api_key or "local", base_url=base_url)
     client = client.with_options(max_retries=0, timeout=Timeout(30.0, connect=5.0))
     try:
-        client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": "ping"}],
-            temperature=0,
-            max_tokens=1,
+        _create_completion(
+            client,
+            provider,
+            model,
+            [{"role": "user", "content": "ping"}],
+            1,
+            reasoning_effort,
+            probe=True,
         )
     except Exception as e:
         raise AIError(scrub_secrets(e)) from e
@@ -215,13 +316,17 @@ def cleanup(transcript: str, *, streaming: bool = False) -> str:
     return _chat(messages)
 
 
-def apply_command(selected_text: str, voice_command: str, *, streaming: bool = False) -> str:
+def apply_command(
+    selected_text: str, voice_command: str, *, streaming: bool = False
+) -> str:
     if not voice_command.strip():
         return selected_text
     user_content = f"TEXT:\n{selected_text}\n\nCOMMAND:\n{voice_command}"
     system_prompt = COMMAND_SYSTEM_PROMPT
     if streaming:
-        system_prompt += "\n\n" + _STREAM_OVERLAP_PROMPT + " This applies only to COMMAND, not TEXT."
+        system_prompt += (
+            "\n\n" + _STREAM_OVERLAP_PROMPT + " This applies only to COMMAND, not TEXT."
+        )
     return _chat(
         [
             {"role": "system", "content": system_prompt},
@@ -231,12 +336,18 @@ def apply_command(selected_text: str, voice_command: str, *, streaming: bool = F
     )
 
 
-def transform_selection(selected_text: str, instruction: str, *, streaming: bool = False) -> str:
+def transform_selection(
+    selected_text: str, instruction: str, *, streaming: bool = False
+) -> str:
     """Selection Transform: the spoken (cleaned-up) instruction is the prompt."""
     user_content = f"TEXT:\n{selected_text}\n\nINSTRUCTION:\n{instruction}"
     system_prompt = TRANSFORM_SYSTEM_PROMPT
     if streaming:
-        system_prompt += "\n\n" + _STREAM_OVERLAP_PROMPT + " This applies only to INSTRUCTION, not TEXT."
+        system_prompt += (
+            "\n\n"
+            + _STREAM_OVERLAP_PROMPT
+            + " This applies only to INSTRUCTION, not TEXT."
+        )
     return _chat(
         [
             {"role": "system", "content": system_prompt},

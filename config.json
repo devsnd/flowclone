@@ -10,12 +10,14 @@
     "command_mode_silence_seconds": 1.5,
     "command_mode_silence_threshold": 0.01,
     "input_device": "",
-    "whisper_model": "medium-q5_0",
+    "whisper_model": "small-q5_1",
     "ai_provider": "openrouter",
+    "openai_model": "gpt-4o-mini",
+    "reasoning_effort": "none",
     "local_llm_url": "http://192.168.1.208:8080/v1",
     "local_llm_model": "llama3.2",
     "llama_model": "smollm2-1.7b-instruct-q4_k_m",
-    "openrouter_model": "z-ai/glm-5.3-flash",
+    "openrouter_model": "openai/gpt-6-luna",
     "color_scheme": "system",
     "developer_mode": true
 }

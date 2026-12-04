@@ -42,12 +42,14 @@ from audio import list_input_devices
 from config import (
     config,
     AI_PROVIDERS,
+    OPENAI_DEFAULT_CHAT_MODEL,
     PROVIDER_GROQ,
     PROVIDER_LOCAL_LLAMA,
     PROVIDER_LOCAL_LLM,
     PROVIDER_OPENAI,
     PROVIDER_OPENROUTER,
     PROVIDER_SPEC,
+    REASONING_EFFORTS,
     TRANSCRIPTION_PROVIDERS,
 )
 from hotkeys import HotkeyManager
@@ -872,6 +874,26 @@ class SettingsDialog(QDialog):
         self._openrouter_key.setPlaceholderText("sk-or-…")
         form.addRow("OpenRouter API key", self._openrouter_key)
 
+        self._openai_model = QLineEdit(config.openai_model)
+        self._openai_model.setPlaceholderText(OPENAI_DEFAULT_CHAT_MODEL)
+        self._openai_model.setToolTip("OpenAI model ID for Chat Completions")
+        form.addRow("OpenAI model", self._openai_model)
+
+        self._reasoning_effort = QComboBox()
+        for effort in REASONING_EFFORTS:
+            label = {
+                "": "Model default",
+                "none": "None (lowest latency)",
+                "xhigh": "X-high",
+            }.get(effort, effort.title())
+            self._reasoning_effort.addItem(label, effort)
+        self._reasoning_effort.setCurrentIndex(
+            self._reasoning_effort.findData(config.reasoning_effort)
+        )
+        self._reasoning_effort.setToolTip(
+            "Lower effort generally responds faster. Supported levels vary by model. "
+            "If OpenRouter requires reasoning, None falls back to the model default."
+        )
         self._local_llm_url = QLineEdit(config.get("local_llm_url", ""))
         self._local_llm_url.setPlaceholderText("http://localhost:11434/v1")
         self._local_llm_url.setToolTip(
@@ -887,6 +909,7 @@ class SettingsDialog(QDialog):
         self._openrouter_model.setPlaceholderText("openai/gpt-4o-mini")
         self._openrouter_model.setToolTip("Model slug from openrouter.ai/models")
         form.addRow("OpenRouter model", self._openrouter_model)
+        form.addRow("Reasoning effort", self._reasoning_effort)
 
         self._llama_model = ModelPicker(
             llamacpp, config.get("llama_model", ""), parent=self
@@ -1080,7 +1103,7 @@ class SettingsDialog(QDialog):
             self._llama_model,
             self._ai_provider.currentData() == PROVIDER_LOCAL_LLAMA,
         )
-        openrouter = PROVIDER_OPENROUTER in selected
+        openrouter = self._ai_provider.currentData() == PROVIDER_OPENROUTER
         self._form.setRowVisible(self._openrouter_model, openrouter)
         self._form.setRowVisible(self._openrouter_key, openrouter)
         # llama.cpp is started and checked by FlowClone itself.
@@ -1091,11 +1114,15 @@ class SettingsDialog(QDialog):
         self._api_test_status.setText("")
         self._form.setRowVisible(self._openai_key, PROVIDER_OPENAI in selected)
         self._form.setRowVisible(self._groq_key, PROVIDER_GROQ in selected)
+        openai = self._ai_provider.currentData() == PROVIDER_OPENAI
+        self._form.setRowVisible(self._openai_model, openai)
+        self._form.setRowVisible(self._reasoning_effort, openai or openrouter)
         if self.isVisible():
             self.adjustSize()  # shrink when rows get hidden
 
     def _on_api_test_clicked(self):
         provider = self._ai_provider.currentData() or PROVIDER_OPENAI
+        reasoning_effort = self._reasoning_effort.currentData()
         if provider == PROVIDER_LOCAL_LLM:
             base_url = self._local_llm_url.text().strip()
             model = self._local_llm_model.text().strip()
@@ -1111,7 +1138,9 @@ class SettingsDialog(QDialog):
                 PROVIDER_OPENROUTER: self._openrouter_key,
             }.get(provider, self._openai_key)
             api_key = key_edit.text().strip()
-            if provider == PROVIDER_OPENROUTER:
+            if provider == PROVIDER_OPENAI:
+                model = self._openai_model.text().strip() or OPENAI_DEFAULT_CHAT_MODEL
+            elif provider == PROVIDER_OPENROUTER:
                 model = self._openrouter_model.text().strip()
                 if not model:
                     self._on_api_test_finished("Set the OpenRouter model.")
@@ -1123,12 +1152,27 @@ class SettingsDialog(QDialog):
         self._api_test_status.setStyleSheet("")
         self._api_test_status.setText("Testing…")
         threading.Thread(
-            target=self._api_test_worker, args=(base_url, api_key, model), daemon=True
+            target=self._api_test_worker,
+            args=(base_url, api_key, model, provider, reasoning_effort),
+            daemon=True,
         ).start()
 
-    def _api_test_worker(self, base_url: str | None, api_key: str, model: str):
+    def _api_test_worker(
+        self,
+        base_url: str | None,
+        api_key: str,
+        model: str,
+        provider: str,
+        reasoning_effort: str,
+    ):
         try:
-            ai_processor.ping(base_url, api_key, model)
+            ai_processor.ping(
+                base_url,
+                api_key,
+                model,
+                provider=provider,
+                reasoning_effort=reasoning_effort,
+            )
             error = ""
         except ai_processor.AIError as e:
             error = str(e) or "Unknown error"
@@ -1201,6 +1245,8 @@ class SettingsDialog(QDialog):
                 config.set_api_key_for(PROVIDER_OPENROUTER, openrouter_key)
             config.set("provider", provider)
             config.set("ai_provider", ai_provider)
+            config.set("openai_model", self._openai_model.text().strip())
+            config.set("reasoning_effort", self._reasoning_effort.currentData())
             config.set("local_llm_url", local_llm_url)
             config.set("local_llm_model", local_llm_model)
             config.set("openrouter_model", openrouter_model)
