@@ -105,14 +105,12 @@ class Tray:
     def __init__(
         self,
         on_open_settings: Callable[[], None],
-        on_toggle_ai_cleanup: Callable[[bool], None],
         on_quit: Callable[[], None],
         on_relaunch_admin: Callable[[], None] | None = None,
         on_restart: Callable[[], None] | None = None,
         on_copy_last_result: Callable[[], None] | None = None,
     ):
         self._on_open_settings = on_open_settings
-        self._on_toggle_ai_cleanup = on_toggle_ai_cleanup
         self._on_quit = on_quit
         self._on_relaunch_admin = on_relaunch_admin or elevation.relaunch_as_admin
         self._on_restart = on_restart
@@ -121,15 +119,6 @@ class Tray:
         self._thread: threading.Thread | None = None
 
     def _menu(self) -> pystray.Menu:
-        def ai_enabled(_):
-            return bool(config.get("ai_cleanup_enabled", True))
-
-        def toggle_ai(_icon, item):
-            new = not bool(config.get("ai_cleanup_enabled", True))
-            config.set("ai_cleanup_enabled", new)
-            config.save()
-            self._on_toggle_ai_cleanup(new)
-
         def open_settings(_icon, _item):
             self._on_open_settings()
 
@@ -161,7 +150,6 @@ class Tray:
             pystray.MenuItem(header, None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Settings", open_settings, default=True),
-            pystray.MenuItem("Toggle AI Cleanup", toggle_ai, checked=ai_enabled),
         ]
         if self._on_copy_last_result:
             items.append(
@@ -225,26 +213,18 @@ class _QtTray:
     def __init__(
         self,
         on_open_settings: Callable[[], None],
-        on_toggle_ai_cleanup: Callable[[bool], None],
         on_quit: Callable[[], None],
         on_relaunch_admin: Callable[[], None] | None = None,
         on_restart: Callable[[], None] | None = None,
         on_copy_last_result: Callable[[], None] | None = None,
     ):
         self._on_open_settings = on_open_settings
-        self._on_toggle_ai_cleanup = on_toggle_ai_cleanup
         self._on_quit = on_quit
         self._on_restart = on_restart
         self._on_copy_last_result = on_copy_last_result
         self._icon = None
         self._menu = None
-        self._ai_action = None
         self._restart_action = None
-
-    def _toggle_ai(self, checked: bool):
-        config.set("ai_cleanup_enabled", bool(checked))
-        config.save()
-        self._on_toggle_ai_cleanup(bool(checked))
 
     def _on_activated(self, reason):
         from PyQt6.QtWidgets import QSystemTrayIcon
@@ -263,9 +243,6 @@ class _QtTray:
         self._menu.addAction("Settings").triggered.connect(
             lambda _checked=False: self._on_open_settings()
         )
-        self._ai_action = self._menu.addAction("Toggle AI Cleanup")
-        self._ai_action.setCheckable(True)
-        self._ai_action.toggled.connect(self._toggle_ai)
         if self._on_copy_last_result:
             self._menu.addAction("Copy last result to clipboard").triggered.connect(
                 lambda _checked=False: self._on_copy_last_result()
@@ -313,10 +290,6 @@ class _QtTray:
             )
 
     def refresh_menu(self):
-        if self._ai_action is not None:
-            self._ai_action.blockSignals(True)
-            self._ai_action.setChecked(bool(config.get("ai_cleanup_enabled", True)))
-            self._ai_action.blockSignals(False)
         if self._restart_action is not None:
             self._restart_action.setVisible(bool(config.get("developer_mode", False)))
 

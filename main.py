@@ -84,7 +84,6 @@ class App(QObject):
 
         self.tray = Tray(
             on_open_settings=self._request_open_settings,
-            on_toggle_ai_cleanup=lambda _new: self._check_ai_service(),
             on_quit=self._quit,
             on_restart=self._restart,
             on_copy_last_result=self._copy_last_result,

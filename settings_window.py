@@ -726,7 +726,11 @@ def _describe_metrics(entry: transcript_log.Entry) -> str:
     ):
         if model is None and ms is None:
             continue
-        if label == "Transcription" and model and model.startswith("Local WhisperStream:"):
+        if (
+            label == "Transcription"
+            and model
+            and model.startswith("Local WhisperStream:")
+        ):
             label = "Transcription (finalize)"
         latency = f"{ms / 1000:.2f} s" if ms is not None else "—"
         lines.append(f"{label}: {latency}\n{model or '—'}")
@@ -795,19 +799,15 @@ class SettingsDialog(QDialog):
 
         form = make_form()
 
-        def add_section(title: str, divider: bool = True) -> list[QWidget]:
+        def add_section(title: str, divider: bool = True) -> None:
             """Add a section heading (preceded by a divider) to the form."""
-            widgets: list[QWidget] = []
             if divider:
                 line = QFrame(self)
                 line.setObjectName("divider")
                 form.addRow(line)
-                widgets.append(line)
             heading = QLabel(title, self)
             heading.setObjectName("section")
             form.addRow(heading)
-            widgets.append(heading)
-            return widgets
 
         # --- Transcription ---
         add_section("Transcription", divider=False)
@@ -857,6 +857,21 @@ class SettingsDialog(QDialog):
         self._ai_provider.currentIndexChanged.connect(self._update_provider_rows)
         form.addRow("Provider", self._ai_provider)
 
+        self._openai_key = QLineEdit(config.api_key_for(PROVIDER_OPENAI))
+        self._openai_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._openai_key.setPlaceholderText("sk-…")
+        form.addRow("OpenAI API key", self._openai_key)
+
+        self._groq_key = QLineEdit(config.api_key_for(PROVIDER_GROQ))
+        self._groq_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._groq_key.setPlaceholderText("gsk_…  (free from console.groq.com)")
+        form.addRow("Groq API key", self._groq_key)
+
+        self._openrouter_key = QLineEdit(config.api_key_for(PROVIDER_OPENROUTER))
+        self._openrouter_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._openrouter_key.setPlaceholderText("sk-or-…")
+        form.addRow("OpenRouter API key", self._openrouter_key)
+
         self._local_llm_url = QLineEdit(config.get("local_llm_url", ""))
         self._local_llm_url.setPlaceholderText("http://localhost:11434/v1")
         self._local_llm_url.setToolTip(
@@ -892,26 +907,13 @@ class SettingsDialog(QDialog):
         self._api_test_finished.connect(self._on_api_test_finished)
         form.addRow("", self._api_test)
 
-        # --- API keys (only rows for selected providers are shown) ---
-        self._api_keys_section = add_section("API keys")
-
-        self._openai_key = QLineEdit(config.api_key_for(PROVIDER_OPENAI))
-        self._openai_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._openai_key.setPlaceholderText("sk-…")
-        form.addRow("OpenAI API key", self._openai_key)
-
-        self._groq_key = QLineEdit(config.api_key_for(PROVIDER_GROQ))
-        self._groq_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._groq_key.setPlaceholderText("gsk_…  (free from console.groq.com)")
-        form.addRow("Groq API key", self._groq_key)
-
-        self._openrouter_key = QLineEdit(config.api_key_for(PROVIDER_OPENROUTER))
-        self._openrouter_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._openrouter_key.setPlaceholderText("sk-or-…")
-        form.addRow("OpenRouter API key", self._openrouter_key)
-
-        # --- Audio ---
-        add_section("Audio")
+        # --- General ---
+        general_page = QWidget(self._tabs)
+        general_layout = QVBoxLayout(general_page)
+        general_layout.setContentsMargins(0, 12, 0, 0)
+        general_form = make_form()
+        general_layout.addLayout(general_form)
+        general_layout.addStretch()
 
         self._mic = QComboBox()
         # Long device names would otherwise stretch the whole dialog.
@@ -932,7 +934,7 @@ class SettingsDialog(QDialog):
         self._mic.setCurrentIndex(idx)
         self._mic.setToolTip(self._mic.currentText())
         self._mic.currentTextChanged.connect(self._mic.setToolTip)
-        form.addRow("Microphone", self._mic)
+        general_form.addRow("Microphone", self._mic)
 
         # --- Inputs ---
         inputs_page = QWidget(self._tabs)
@@ -972,9 +974,6 @@ class SettingsDialog(QDialog):
         )
         inputs_form.addRow("Settings hotkey", self._settings_hk)
 
-        # --- General ---
-        add_section("General")
-
         self._color_scheme = QComboBox()
         for value, label in theme.SCHEMES:
             self._color_scheme.addItem(label, value)
@@ -984,7 +983,7 @@ class SettingsDialog(QDialog):
         self._color_scheme.currentIndexChanged.connect(
             lambda: self._apply_color_scheme(self._color_scheme.currentData())
         )
-        form.addRow("Color scheme", self._color_scheme)
+        general_form.addRow("Color scheme", self._color_scheme)
 
         if sys.platform == "win32":
             self._autostart = QCheckBox("Start FlowClone when Windows starts")
@@ -1003,11 +1002,11 @@ class SettingsDialog(QDialog):
         else:
             self._autostart.setEnabled(False)
             self._autostart.setToolTip(no_autostart_tip)
-        form.addRow("", self._autostart)
+        general_form.addRow("", self._autostart)
 
         self._developer_mode = QCheckBox("Developer mode")
         self._developer_mode.setChecked(bool(config.get("developer_mode", False)))
-        form.addRow("", self._developer_mode)
+        general_form.addRow("", self._developer_mode)
 
         if sys.platform != "win32":
             self._desktop_entry_btn = QPushButton(self)
@@ -1020,7 +1019,7 @@ class SettingsDialog(QDialog):
             desktop_entry_row = QHBoxLayout()
             desktop_entry_row.addWidget(self._desktop_entry_btn)
             desktop_entry_row.addStretch()
-            form.addRow("", desktop_entry_row)
+            general_form.addRow("", desktop_entry_row)
 
         self._form = form
         self._update_provider_rows()
@@ -1040,8 +1039,9 @@ class SettingsDialog(QDialog):
         inputs_layout.addStretch()
 
         self._logs = LogsTab(self._tabs)
-        self._tabs.addTab(settings_page, "Settings")
-        self._tabs.addTab(inputs_page, "Inputs")
+        self._tabs.addTab(settings_page, "Transcription")
+        self._tabs.addTab(general_page, "General")
+        self._tabs.addTab(inputs_page, "Hotkeys")
         self._tabs.addTab(self._logs, "Logs")
         self._tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self._tabs, stretch=1)
@@ -1091,9 +1091,6 @@ class SettingsDialog(QDialog):
         self._api_test_status.setText("")
         self._form.setRowVisible(self._openai_key, PROVIDER_OPENAI in selected)
         self._form.setRowVisible(self._groq_key, PROVIDER_GROQ in selected)
-        needs_key = bool({PROVIDER_OPENAI, PROVIDER_GROQ, PROVIDER_OPENROUTER} & selected)
-        for widget in self._api_keys_section:
-            self._form.setRowVisible(widget, needs_key)
         if self.isVisible():
             self.adjustSize()  # shrink when rows get hidden
 
