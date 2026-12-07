@@ -52,6 +52,7 @@ class App(QObject):
 
     open_settings_signal = pyqtSignal()
     ai_unavailable_signal = pyqtSignal(str)  # reason; emitted by the health check
+    whisper_gpu_signal = pyqtSignal()  # whispercpp.server.gpu_error changed
 
     def __init__(self, qt_app: QApplication):
         super().__init__()
@@ -92,6 +93,8 @@ class App(QObject):
         self._settings_dialog: SettingsDialog | None = None
         self.open_settings_signal.connect(self._open_settings)
         self.ai_unavailable_signal.connect(self._on_ai_unavailable)
+        self.whisper_gpu_signal.connect(self._on_whisper_gpu_status)
+        whispercpp.server.on_gpu_status = self.whisper_gpu_signal.emit
         self._ai_check_gen = 0  # newest health check wins
         self.restart_requested = False
 
@@ -165,6 +168,15 @@ class App(QObject):
             "Dictation still works without cleanup until the next start or "
             "until Settings are saved.",
         )
+
+    @pyqtSlot()
+    def _on_whisper_gpu_status(self):
+        error = whispercpp.server.gpu_error
+        if error:
+            print(f"FlowClone: {error}", file=sys.stderr)
+        self.tray.set_error(error)
+        if self._settings_dialog is not None:
+            self._settings_dialog.set_whisper_gpu_error(error)
 
     def _apply_whisper_server(self):
         """Keep the selected local model resident without opening the microphone."""

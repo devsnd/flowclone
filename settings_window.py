@@ -44,6 +44,7 @@ from config import (
     AI_PROVIDERS,
     OPENAI_DEFAULT_CHAT_MODEL,
     PROVIDER_GROQ,
+    PROVIDER_LOCAL,
     PROVIDER_LOCAL_LLAMA,
     PROVIDER_LOCAL_LLM,
     PROVIDER_OPENAI,
@@ -821,6 +822,12 @@ class SettingsDialog(QDialog):
         self._provider.currentIndexChanged.connect(self._update_provider_rows)
         form.addRow("Provider", self._provider)
 
+        self._whisper_gpu_error = QLabel(whispercpp.server.gpu_error, self)
+        self._whisper_gpu_error.setObjectName("footnote")
+        self._whisper_gpu_error.setStyleSheet("color: #ff453a;")
+        self._whisper_gpu_error.setWordWrap(True)
+        form.addRow("", self._whisper_gpu_error)
+
         self._language = QComboBox()
         for code, label in LANGUAGES:
             self._language.addItem(label, code)
@@ -1117,8 +1124,18 @@ class SettingsDialog(QDialog):
         openai = self._ai_provider.currentData() == PROVIDER_OPENAI
         self._form.setRowVisible(self._openai_model, openai)
         self._form.setRowVisible(self._reasoning_effort, openai or openrouter)
+        self._form.setRowVisible(
+            self._whisper_gpu_error,
+            self._provider.currentData() == PROVIDER_LOCAL
+            and bool(self._whisper_gpu_error.text()),
+        )
         if self.isVisible():
             self.adjustSize()  # shrink when rows get hidden
+
+    def set_whisper_gpu_error(self, error: str):
+        """Called by the app when whisper-server's GPU status changes."""
+        self._whisper_gpu_error.setText(error)
+        self._update_provider_rows()
 
     def _on_api_test_clicked(self):
         provider = self._ai_provider.currentData() or PROVIDER_OPENAI

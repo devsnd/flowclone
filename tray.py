@@ -24,9 +24,32 @@ import theme
 # for light themes (assets/flowclone-dark.ico).
 GLYPH_LIGHT = (240, 240, 244, 255)
 GLYPH_DARK = (29, 29, 31, 255)
+BADGE_RED = (255, 59, 48, 255)
+BADGE_MARK = (255, 255, 255, 255)
 
 
-def _build_icon_image(size: int = 64, color=GLYPH_LIGHT) -> Image.Image:
+def _draw_error_badge(img: Image.Image) -> None:
+    """Red circle with a white exclamation mark in the bottom-right corner."""
+    S = img.width
+    draw = ImageDraw.Draw(img)
+    r = S * 0.25
+    cx = cy = S - r
+    # Clear a ring around the badge so it stands apart from the glyph.
+    gap = S * 0.04
+    draw.ellipse((cx - r - gap, cy - r - gap, cx + r + gap, cy + r + gap), fill=(0, 0, 0, 0))
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=BADGE_RED)
+    w = r * 0.3
+    draw.rounded_rectangle(
+        (cx - w / 2, cy - r * 0.62, cx + w / 2, cy + r * 0.2),
+        radius=w / 2,
+        fill=BADGE_MARK,
+    )
+    dot = w * 0.6
+    dot_cy = cy + r * 0.5
+    draw.ellipse((cx - dot, dot_cy - dot, cx + dot, dot_cy + dot), fill=BADGE_MARK)
+
+
+def _build_icon_image(size: int = 64, color=GLYPH_LIGHT, error: bool = False) -> Image.Image:
     """Render a clean, thin-stroke mic glyph on a transparent background.
 
     Transparent background reads better than a filled circle in both light
@@ -92,13 +115,16 @@ def _build_icon_image(size: int = 64, color=GLYPH_LIGHT) -> Image.Image:
         width=stroke,
     )
 
+    if error:
+        _draw_error_badge(img)
+
     return img.resize((size, size), Image.LANCZOS)
 
 
-def _icon_image(size: int = 64) -> Image.Image:
+def _icon_image(size: int = 64, error: bool = False) -> Image.Image:
     """Tray glyph for the current colour scheme."""
     light = theme.effective_scheme() == theme.SCHEME_LIGHT
-    return _build_icon_image(size, GLYPH_DARK if light else GLYPH_LIGHT)
+    return _build_icon_image(size, GLYPH_DARK if light else GLYPH_LIGHT, error)
 
 
 class Tray:
@@ -117,6 +143,7 @@ class Tray:
         self._on_copy_last_result = on_copy_last_result
         self._icon: pystray.Icon | None = None
         self._thread: threading.Thread | None = None
+        self._error = ""
 
     def _menu(self) -> pystray.Menu:
         def open_settings(_icon, _item):
@@ -168,11 +195,11 @@ class Tray:
         return pystray.Menu(*items)
 
     def start(self):
-        image = _icon_image()
+        image = _icon_image(error=bool(self._error))
         self._icon = pystray.Icon(
             "FlowClone",
             image,
-            "FlowClone",
+            self._title(),
             self._menu(),
         )
         self._thread = threading.Thread(target=self._icon.run, daemon=True)
@@ -196,7 +223,17 @@ class Tray:
 
     def refresh_icon(self):
         if self._icon is not None:
-            self._icon.icon = _icon_image()
+            self._icon.icon = _icon_image(error=bool(self._error))
+
+    def _title(self) -> str:
+        return f"FlowClone\n{self._error}" if self._error else "FlowClone"
+
+    def set_error(self, message: str):
+        """Show a red exclamation mark (and `message` as tooltip); "" clears it."""
+        self._error = message
+        self.refresh_icon()
+        if self._icon is not None:
+            self._icon.title = self._title()
 
     def notify(self, title: str, message: str):
         if self._icon is not None:
@@ -225,6 +262,7 @@ class _QtTray:
         self._icon = None
         self._menu = None
         self._restart_action = None
+        self._error = ""
 
     def _on_activated(self, reason):
         from PyQt6.QtWidgets import QSystemTrayIcon
@@ -260,7 +298,7 @@ class _QtTray:
         self.refresh_menu()
 
         self._icon = QSystemTrayIcon(self._qicon())
-        self._icon.setToolTip("FlowClone")
+        self._icon.setToolTip(self._tooltip())
         self._icon.setContextMenu(self._menu)
         self._icon.activated.connect(self._on_activated)
         self._icon.show()
@@ -270,16 +308,25 @@ class _QtTray:
             self._icon.hide()
         self._icon = None
 
-    @staticmethod
-    def _qicon():
+    def _qicon(self):
         from PIL.ImageQt import ImageQt
         from PyQt6.QtGui import QIcon, QPixmap
 
-        return QIcon(QPixmap.fromImage(ImageQt(_icon_image())))
+        return QIcon(QPixmap.fromImage(ImageQt(_icon_image(error=bool(self._error)))))
+
+    def _tooltip(self) -> str:
+        return f"FlowClone\n{self._error}" if self._error else "FlowClone"
 
     def refresh_icon(self):
         if self._icon is not None:
             self._icon.setIcon(self._qicon())
+
+    def set_error(self, message: str):
+        """Show a red exclamation mark (and `message` as tooltip); "" clears it."""
+        self._error = message
+        if self._icon is not None:
+            self._icon.setIcon(self._qicon())
+            self._icon.setToolTip(self._tooltip())
 
     def notify(self, title: str, message: str):
         from PyQt6.QtWidgets import QSystemTrayIcon

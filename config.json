@@ -1,5 +1,5 @@
 {
-    "provider": "whisper_stream",
+    "provider": "local",
     "language": "auto",
     "push_to_talk_hotkey": "scrolllock",
     "command_mode_hotkey": "ctrl+shift+space",
@@ -10,7 +10,7 @@
     "command_mode_silence_seconds": 1.5,
     "command_mode_silence_threshold": 0.01,
     "input_device": "",
-    "whisper_model": "small-q5_1",
+    "whisper_model": "medium-q5_0",
     "ai_provider": "openrouter",
     "openai_model": "gpt-4o-mini",
     "reasoning_effort": "none",

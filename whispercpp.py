@@ -350,6 +350,20 @@ def _free_port() -> int:
 # Never route localhost requests through an HTTP proxy from the environment.
 _local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+
+def _vulkan_error(log_text: str) -> str:
+    """Why whisper-server's Vulkan backend isn't used, from its startup log;
+    "" when it works or the binary was built without Vulkan."""
+    if "ggml_vulkan" not in log_text:
+        return ""
+    if "ggml_vulkan: No devices found" in log_text or "no GPU found" in log_text:
+        return (
+            "Vulkan found no GPU: whisper.cpp runs on the CPU and is much "
+            f"slower. See {SERVER_LOG.name} and run: vulkaninfo --summary"
+        )
+    return ""
+
+
 _MAX_RESTARTS = 3  # within _RESTART_WINDOW seconds before giving up
 _RESTART_WINDOW = 60.0
 _RESTART_DELAY = 1.0
@@ -367,6 +381,10 @@ class WhisperServer:
         self._generation = 0  # bumped on every start/stop; stale supervisors exit
         self._ready = threading.Event()
         self.last_error = ""
+        # Set once the server is up if its Vulkan backend found no GPU.
+        self.gpu_error = ""
+        # Called (from any thread) whenever gpu_error changes.
+        self.on_gpu_status: Optional[Callable[[], None]] = None
 
     @property
     def model(self) -> Optional[str]:
@@ -410,6 +428,24 @@ class WhisperServer:
     def stop(self) -> None:
         with self._lock:
             self._stop_locked()
+        self._set_gpu_error("")
+
+    def _set_gpu_error(self, error: str) -> None:
+        if error == self.gpu_error:
+            return
+        self.gpu_error = error
+        if self.on_gpu_status is not None:
+            self.on_gpu_status()
+
+    def _check_gpu(self, gen: int) -> None:
+        try:
+            text = SERVER_LOG.read_text(errors="replace")
+        except OSError:
+            return
+        with self._lock:
+            if gen != self._generation:
+                return
+        self._set_gpu_error(_vulkan_error(text))
 
     def _stop_locked(self) -> None:
         self._generation += 1
@@ -464,6 +500,7 @@ class WhisperServer:
                 with _local_opener.open(f"{url}/health", timeout=2) as resp:
                     if resp.status == 200:
                         self._ready.set()
+                        self._check_gpu(gen)
                         return
             except (urllib.error.URLError, OSError):
                 pass
