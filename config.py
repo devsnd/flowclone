@@ -108,6 +108,7 @@ DEFAULTS = {
     "settings_hotkey": "ctrl+shift+f",
     "selection_transform_hotkey": "ctrl+shift+y",  # press-and-hold
     "ai_cleanup_enabled": True,
+    "clipboard_keywords": "Paste Clipboard",  # "" = disabled
     "min_recording_seconds": 0.5,
     "command_mode_silence_seconds": 1.5,
     "command_mode_silence_threshold": 0.01,

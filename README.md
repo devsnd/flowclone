@@ -11,6 +11,7 @@ An open-source voice-dictation tool for Windows and Linux in the spirit of Wispr
 - **Push-to-talk dictation** — hold `Right Alt`, speak, release. Whisper transcribes, an LLM cleans up filler words and punctuation, result is pasted at the cursor.
 - **Command Mode** — select text anywhere, press `Ctrl+Shift+Space`, say something like *"make this more formal"* or *"turn this into bullet points"*, and the selection is rewritten in place.
 - **Selection Transform** — select text, hold `Ctrl+Shift+Y` and speak an instruction (*"translate this to German"*). The transformed text is copied to your clipboard. With nothing selected, the spoken prompt alone generates the text.
+- **Clipboard key words** — say *"paste clipboard"* while dictating and it is replaced with your clipboard contents after AI processing. Change or clear the words in Settings.
 - **Glass overlay** — bottom-centre floating pill with a live audio visualiser, doesn't steal focus. Shows *Listening → Transcribing → AI processing → Done*.
 - **Mix and match providers** — pick the transcription provider (OpenAI, Groq, local whisper.cpp) and the AI processing provider (OpenAI, Groq, local LLM) independently.
 - **Fully offline mode** — transcribe with whisper.cpp and clean up with a local LLM; no API keys, no internet. Download whisper.cpp models from Settings and FlowClone runs and supervises a local `whisper-server` for you.
@@ -158,7 +159,7 @@ Both cloud providers have their own data-retention policies — check them befor
 - **Microphone** — recorded *only while* push-to-talk or the Selection Transform hotkey is held, or while Command Mode is listening. No always-on recording.
 - **Global keyboard hook** — so hotkeys work even when FlowClone isn't focused. On Windows this uses a standard low-level keyboard hook; on Linux it reads `/dev/input/event*` via evdev (without grabbing the devices). The hook receives all key events but FlowClone only reacts to its configured hotkeys; other keystrokes are not stored, logged, or transmitted.
 - **Synthetic keystrokes** — to paste. On Linux these go through a `/dev/uinput` virtual keyboard named `flowclone-virtual-keyboard`.
-- **Clipboard** — briefly written to (to insert text via Ctrl+V) and, in Command Mode, read from (via Ctrl+C to capture your selection). Original clipboard content is restored after each injection. Selection Transform also reads your selection via Ctrl+C, then deliberately leaves its result on the clipboard.
+- **Clipboard** — briefly written to (to insert text via Ctrl+V) and, in Command Mode, read from (via Ctrl+C to capture your selection). Dictation also reads it when you say the clipboard key words; the contents are inserted locally and not sent to the AI provider or logged. Original clipboard content is restored after each injection. Selection Transform also reads your selection via Ctrl+C, then deliberately leaves its result on the clipboard.
 
 **Files written on your machine**
 
@@ -227,6 +228,7 @@ flowclone/
 ├── injector_linux.py           Clipboard + uinput text injection (Linux)
 ├── elevation.py                Admin / UIPI detection and relaunch
 ├── autostart.py                Start at login (registry / XDG autostart)
+├── clipboard_keywords.py       Replaces spoken key words with the clipboard
 ├── command_mode.py             Command Mode pipeline
 ├── selection_transform.py      Selection Transform pipeline (result → clipboard)
 ├── overlay.py                  Glass pill status widget (bottom-centre)

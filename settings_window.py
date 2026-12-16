@@ -966,6 +966,13 @@ class SettingsDialog(QDialog):
         self._mic.currentTextChanged.connect(self._mic.setToolTip)
         general_form.addRow("Microphone", self._mic)
 
+        self._clipboard_keywords = QLineEdit(config.get("clipboard_keywords"))
+        self._clipboard_keywords.setToolTip(
+            "When dictated, these words are replaced with the clipboard contents "
+            "after AI processing. Not case-sensitive; leave empty to disable."
+        )
+        general_form.addRow("Clipboard key words", self._clipboard_keywords)
+
         # --- Inputs ---
         inputs_page = QWidget(self._tabs)
         inputs_layout = QVBoxLayout(inputs_page)
@@ -1277,6 +1284,7 @@ class SettingsDialog(QDialog):
             config.set("selection_transform_hotkey", transform_hk)
             config.set("color_scheme", color_scheme)
             config.set("ai_cleanup_enabled", ai_enabled)
+            config.set("clipboard_keywords", self._clipboard_keywords.text().strip())
             config.set("developer_mode", developer_mode)
             config.save()
             config.save_dictionary(dict_text)

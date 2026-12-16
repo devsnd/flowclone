@@ -25,6 +25,7 @@ from transcription import transcribe, TranscriptionError
 import transcription
 from ai_processor import cleanup, AIError
 import ai_processor
+import clipboard_keywords
 from command_mode import CommandModeController
 from settings_window import SettingsDialog
 import llamacpp
@@ -407,7 +408,7 @@ class App(QObject):
             return
 
         try:
-            inject_text(cleaned)
+            inject_text(clipboard_keywords.expand(cleaned))
         except ElevationRequired:
             self.overlay.show_error_signal.emit(
                 "Target window is elevated — right-click tray → Run as admin"
